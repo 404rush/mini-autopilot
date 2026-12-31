@@ -1,6 +1,6 @@
 """Turning a lane and a gap into steering and pedal.
 
-Steering is pure pursuit: pick a point on the lane about a second ahead and
+Steering is pure pursuit: pick a point on the lane a second or two ahead and
 drive the circle that passes through it. Speed is the Intelligent Driver
 Model, a formula from traffic research that keeps a time gap and eases to a
 stop. Both fit in a few lines, and you can work out by hand what they will do.
@@ -41,8 +41,12 @@ def target_speed(lane, cfg):
 
 
 def acceleration(speed, wanted, lead, cfg):
-    """Intelligent Driver Model (Treiber, Hennecke and Helbing, 2000)."""
+    """Intelligent Driver Model (Treiber, Hennecke and Helbing, 2000), with one
+    addition: hard braking needs a reason. The formula also brakes hard when a
+    gap is merely short, and one wrong reading is enough to make it look short.
+    So the limit only rises when the gap also seems to be closing fast."""
     a, b = cfg.limits.accel, 2.0
+    hardest = cfg.limits.brake
     if speed > wanted:
         pull = -0.6 * (speed - wanted)
     else:
@@ -51,4 +55,12 @@ def acceleration(speed, wanted, lead, cfg):
         closing = speed - lead.speed
         safe = cfg.standstill_gap + max(0.0, speed * cfg.time_gap + speed * closing / (2 * np.sqrt(a * b)))
         pull = min(pull, a * (1 - (safe / max(lead.gap, 0.5)) ** 2))
-    return float(np.clip(pull, -cfg.limits.brake, a))
+        # The braking it takes to stop closing in with 2 m to spare. How unsure
+        # we are is taken off the closing speed first, which stops most false
+        # alarms but not all.
+        needed = max(closing - lead.unsure, 0.0) ** 2 / (2 * max(lead.gap - 2.0, 0.5))
+        if needed > cfg.limits.emergency_from:
+            hardest = cfg.limits.emergency_brake
+        elif needed > cfg.limits.firm_from:
+            hardest = cfg.limits.firm_brake
+    return float(np.clip(pull, -hardest, a))

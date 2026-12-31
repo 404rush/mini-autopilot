@@ -5,7 +5,8 @@ import pytest
 
 from pilot import control
 from pilot.calibrate import calibrate
-from pilot.config import Camera, Config, fit
+from pilot.config import UNDRIVABLE, Camera, Config, fit
+from pilot.driver import Driver
 from pilot.lanes import Lane, LaneTracker
 from pilot.lead import Lead
 from sim.drive import SCENES, PerfectEyes, build, run
@@ -103,6 +104,38 @@ def test_stays_in_lane(name):
 def test_stops_in_time(case):
     hit, left = approach(case, 50, 3, PerfectEyes(), cheat=True)
     assert not hit and 1 < left < 8
+
+
+def test_brakes_hard_only_for_a_reason():
+    # Short gap, same speed: open it up, but don't slam the brakes.
+    assert -CFG.limits.brake <= control.acceleration(17, 17, Lead(gap=12, speed=17), CFG) < -1
+    # The same gap to something that stands still is an emergency.
+    assert control.acceleration(17, 17, Lead(gap=12, speed=0), CFG) == -CFG.limits.emergency_brake
+
+
+@pytest.mark.parametrize("name", ["junctions", "traffic"])
+def test_copes_with_a_rough_ride(name):
+    score = run(SCENES[name], PerfectEyes(), seed=3, seconds=30, cheat=True)
+    assert score["kept_lane"]
+
+
+def test_reads_the_right_gap_while_braking():
+    """The dip of the car's nose must not leak into the clean simulator."""
+    log = run(SCENES["traffic"], PerfectEyes(), seed=1, seconds=32, cheat=True, clean=True)["log"]
+    off = [seen / gap - 1 for seen, gap, accel in zip(log["gap_seen"], log["gap"], log["accel"]) if seen and gap and gap < 40 and accel < -1.5]
+    assert len(off) > 10 and np.abs(np.median(off)) < 0.12
+
+
+def test_asks_for_help_when_it_sees_nothing():
+    class Blind:
+        size = (384, 288)
+
+        def __call__(self, frame):
+            return np.full((288, 384), UNDRIVABLE, np.uint8)
+
+    driver = Driver(CFG, Blind())
+    asked = [driver.step(None, 12.0).takeover for _ in range(60)]
+    assert not asked[0] and asked[-1]
 
 
 def test_same_seed_same_world():

@@ -6,6 +6,9 @@
     python -m sim.drive --video out.mp4         # save what it saw
     python -m sim.drive --show                  # watch live (needs a screen)
 
+The camera nods and the network's masks are unsteady, both as much as on a real
+drive (see flaws.py). --clean switches that off.
+
 The loop is closed: the steering that comes out changes where the car is, and
 so changes the next picture. A mask that looks fine on one photo can still put
 the car in a ditch here, because small errors add up.
@@ -22,6 +25,7 @@ import numpy as np
 
 from pilot.config import Camera, Config, fit
 from pilot.driver import Driver
+from sim.flaws import Unsteady
 from sim.render import Renderer
 from sim.world import Road, Vehicle, Weather, World
 
@@ -46,11 +50,12 @@ SCENES = {
     "tunnel": Scene(Weather(tunnels=[(130, 330), (480, 640)]), dict(oncoming=False), note="sudden dark, then glare"),
     "worn-paint": Scene(Weather(paint=0.35), note="lane lines mostly rubbed away"),
     "no-paint": Scene(Weather(paint=0.0), dict(lanes_right=0), note="a single lane with no markings at all"),
+    "junctions": Scene(road=dict(junctions=True), note="side roads, where all lines stop for about 20 m"),
 }
 COLOURS = [(152, 152, 158), (58, 58, 188), (212, 214, 216), (138, 92, 44), (46, 44, 42), (120, 150, 170)]
 
 
-def build(scene, seed=0, speed=12.0):
+def build(scene, seed=0, speed=12.0, shaky=False):
     """A repeatable world: the same seed always gives the same road and traffic."""
     rng = np.random.default_rng(1000 + seed)
     road = Road(seed, **scene.road)
@@ -67,36 +72,39 @@ def build(scene, seed=0, speed=12.0):
                 traffic.append(Vehicle(60 + s * 2.2, -lane * road.lane_width, rng.uniform(9, 14), kind(), pick(), -1))
             else:
                 traffic.append(Vehicle(20 + s, -lane * road.lane_width, rng.uniform(10, 14), kind(), pick(), 1))
-    return World(road, replace(scene.weather), traffic=traffic, speed=speed, seed=seed)
+    return World(road, replace(scene.weather), traffic=traffic, speed=speed, seed=seed, shaky=shaky)
 
 
-def run(scene, segmenter, cfg=None, seed=0, seconds=60.0, on_frame=None, cheat=False):
+def run(scene, segmenter, cfg=None, seed=0, seconds=60.0, on_frame=None, cheat=False, clean=False):
     """Drive one scene. Returns the scorecard.
 
     The lane counts as kept only if the whole car, not just its middle, stayed
     between the lines until the end.
 
     cheat=True hands the pilot the renderer's perfect mask, which separates
-    mistakes in seeing from mistakes in driving."""
+    mistakes in seeing from mistakes in driving. clean=True leaves out the
+    nodding camera and the unsteady masks."""
     cfg = cfg or Config(camera=Camera(pitch=0.03).resized(640, 480), set_speed=14.0)
-    world = build(scene, seed)
+    if clean:  # this camera never dips, so there is nothing to correct
+        cfg = replace(cfg, car=replace(cfg.car, dive=0.0))
+    world = build(scene, seed, shaky=not clean)
     if world.road.lanes_right == 0:
         world.road.lines = []
     # The pilot's idea of its camera is slightly wrong, as it always is in life.
     rng = np.random.default_rng(seed)
     real = replace(cfg.camera, pitch=cfg.camera.pitch + rng.normal(0, 0.003), yaw=cfg.camera.yaw + rng.normal(0, 0.004))
     eye = Renderer(real, seed)
-    driver = Driver(cfg, segmenter)
-    log = {k: [] for k in ("offset", "over_line", "speed", "gap", "gap_seen", "takeover", "steer", "spread")}
+    driver = Driver(cfg, segmenter if clean else Unsteady(segmenter, seed, DT))
+    log = {k: [] for k in ("offset", "over_line", "speed", "gap", "gap_seen", "takeover", "steer", "accel", "spread")}
     ended = "finished"
     for i in range(int(seconds / DT)):
         frame, truth = eye.render(world, DT)
         if cheat:
-            driver.see.answer = truth
+            segmenter.answer = truth
         cmd = driver.step(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), world.speed, world.yaw_rate, DT)
         gap = world.lead_gap()
         for key, value in (("offset", world.d), ("over_line", world.over_line()), ("speed", world.speed), ("gap", gap), ("takeover", cmd.takeover),
-                           ("gap_seen", cmd.lead.gap if cmd.lead else None), ("steer", cmd.steer), ("spread", cmd.lane.spread)):
+                           ("gap_seen", cmd.lead.gap if cmd.lead else None), ("steer", cmd.steer), ("accel", cmd.accel), ("spread", cmd.lane.spread)):
             log[key].append(value)
         if on_frame is not None and on_frame(frame, truth, cmd, world) is False:
             ended = "stopped"
@@ -112,7 +120,7 @@ def run(scene, segmenter, cfg=None, seed=0, seconds=60.0, on_frame=None, cheat=F
     gaps = [g for g in log["gap"] if g is not None]
     over = float(np.sum(log["over_line"]) * DT)
     return {"ended": ended, "kept_lane": ended in ("finished", "stopped") and over == 0, "seconds_over_line": over, "seconds": len(d) * DT, "rms_offset": float(np.sqrt((d**2).mean())), "max_offset": float(np.abs(d).max()),
-            "metres": float(np.sum(log["speed"]) * DT), "takeover": float(np.mean(log["takeover"])), "min_gap": min(gaps) if gaps else None, "log": log}
+            "metres": float(np.sum(log["speed"]) * DT), "takeover": float(np.mean(log["takeover"])), "brakes_hard": float(np.mean(np.array(log["accel"]) < -3)), "min_gap": min(gaps) if gaps else None, "log": log}
 
 
 class PerfectEyes:
@@ -136,7 +144,7 @@ def one_run(job):
     """One scene and one seed, in a process of its own."""
     name, seed, args = job
     cv2.setNumThreads(1)
-    return run(SCENES[name], eyes_for(args, 1), seed=seed, seconds=args.seconds, cheat=args.cheat)
+    return run(SCENES[name], eyes_for(args, 1), seed=seed, seconds=args.seconds, cheat=args.cheat, clean=args.clean)
 
 
 def run_on_screen(name, seed, args, eyes, video):
@@ -153,7 +161,7 @@ def run_on_screen(name, seed, args, eyes, video):
             cv2.imshow("mini-autopilot", picture)
             return cv2.waitKey(1) != ord("q")
 
-    return run(SCENES[name], eyes, seed=seed, seconds=args.seconds, on_frame=show, cheat=args.cheat)
+    return run(SCENES[name], eyes, seed=seed, seconds=args.seconds, on_frame=show, cheat=args.cheat, clean=args.clean)
 
 
 def main():
@@ -165,6 +173,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--model", default="weights/road-seg-s.onnx")
     ap.add_argument("--cheat", action="store_true", help="use perfect masks instead of the network")
+    ap.add_argument("--clean", action="store_true", help="a perfectly still camera and steady masks")
     ap.add_argument("--video", type=Path, help="save an annotated video")
     ap.add_argument("--show", action="store_true", help="open a window (q quits)")
     ap.add_argument("--json", type=Path, help="save the scores")
@@ -183,13 +192,13 @@ def main():
         scores = pool.map(one_run, jobs)
 
     results = {}
-    print(f"{'scene':<12}{'kept lane':>10}{'metres':>9}{'typical offset':>16}{'worst':>8}{'asked for help':>16}{'closest gap':>13}")
+    print(f"{'scene':<12}{'kept lane':>10}{'metres':>9}{'typical offset':>16}{'worst':>8}{'asked for help':>16}{'braked hard':>13}{'closest gap':>13}")
     for name in names:
         rows = [next(scores) for _ in range(args.seeds)]
         good = sum(r["kept_lane"] for r in rows)
         gaps = [r["min_gap"] for r in rows if r["min_gap"] is not None]
         print(f"{name:<12}{f'{good}/{len(rows)}':>10}{sum(r['metres'] for r in rows):>9.0f}{np.sqrt(np.mean([r['rms_offset'] ** 2 for r in rows])):>14.2f} m"
-              f"{max(r['max_offset'] for r in rows):>6.2f} m{100 * np.mean([r['takeover'] for r in rows]):>14.0f} %{(f'{min(gaps):.1f} m' if gaps else '-'):>13}", flush=True)
+              f"{max(r['max_offset'] for r in rows):>6.2f} m{100 * np.mean([r['takeover'] for r in rows]):>14.0f} %{100 * np.mean([r['brakes_hard'] for r in rows]):>11.1f} %{(f'{min(gaps):.1f} m' if gaps else '-'):>13}", flush=True)
         for r in rows:
             if r["ended"] not in ("finished", "stopped"):
                 print(f"{'':<12}  {r['ended']} after {r['seconds']:.0f} s")

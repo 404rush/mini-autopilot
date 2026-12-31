@@ -47,7 +47,7 @@ python -m pilot.measure carpark.mp4 --field-of-view 66 --mount-height 1.31 --til
 
 **Stage 6.** Copying a good driver is not enough, because the copy never sees what to do after a mistake. The simulator can push the car off its line on purpose and record the way back. After that, comma2k19 has 33 hours of real driving with the driver's steering. It is about 100 GB in ten parts, and one part is enough to begin with. Tesla's city driving since FSD v12 and openpilot 1.0 both work this way, without a separate segmentation step.
 
-**Stage 7.** The code expects a full-size car. For a model at 1:9, every length and speed in the config is multiplied by 9: camera height, wheelbase, lane width, speed. The acceleration that comes out is then divided by 9. The network will also need pictures of the track, since tape on a floor looks nothing like paint on tar. [Donkeycar](https://docs.donkeycar.com/) covers the hardware side: which RC cars work, a parts list, and code for the motor and the steering servo.
+**Stage 7.** The code expects a full-size car. For a model at 1:9, every length and speed in the config is multiplied by 9: camera height, wheelbase, lane width, speed. `dive` has to be measured again, or set to 0. The acceleration that comes out is then divided by 9. The network will also need pictures of the track, since tape on a floor looks nothing like paint on tar. [Donkeycar](https://docs.donkeycar.com/) covers the hardware side: which RC cars work, a parts list, and code for the motor and the steering servo.
 
 ## Out of scope
 

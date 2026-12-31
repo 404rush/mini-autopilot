@@ -71,6 +71,7 @@ class Car:
     nose: float = 3.6  # rear axle to front bumper, metres
     tail: float = 0.9  # rear axle to rear bumper
     width: float = 1.75
+    dive: float = 0.0047  # how far the nose dips when braking, radians per m/s^2 (0.27 degrees)
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,12 @@ class Limits:
     lateral_accel: float = 3.0
     lateral_jerk: float = 5.0
     accel: float = 1.5
-    brake: float = 5.0
+    # How hard it may brake depends on the braking it would take to stay clear.
+    brake: float = 3.0  # normally
+    firm_brake: float = 5.0  # once it would take firm_from
+    firm_from: float = 1.5
+    emergency_brake: float = 8.0  # once it would take emergency_from. About what tyres can do on a dry road
+    emergency_from: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -94,7 +100,7 @@ class Config:
     comfort_lateral_accel: float = 1.6  # slows down for bends beyond this
     lane_width: float = 3.5  # first guess, then measured
     keep_left: bool = True  # India, UK, Japan. Set to False for right-hand traffic
-    preview_time: float = 1.1  # how many seconds ahead the steering aims
+    preview_time: float = 1.5  # how many seconds ahead the steering aims
     time_gap: float = 1.6  # seconds kept behind the car in front
     standstill_gap: float = 5.0  # metres
     lost_after: float = 1.0  # seconds of blurry lanes before asking for a human

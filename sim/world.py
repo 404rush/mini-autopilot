@@ -11,6 +11,7 @@ import numpy as np
 from pilot.config import Car
 
 STEP = 1.0  # metres between road samples
+BUMP = 0.48  # degrees per second, the kick a bump gives to the nodding
 
 
 @dataclass
@@ -33,12 +34,13 @@ class Road:
     """
 
     def __init__(self, seed=0, length=3000, lane_width=3.5, lanes_left=0, lanes_right=1, tightest=90.0, dash=(3.0, 6.0),
-                 left_hand_traffic=True, oncoming=True, straight=False):
+                 left_hand_traffic=True, oncoming=True, straight=False, junctions=False):
         rng = np.random.default_rng(seed)
         self.lane_width, self.lanes_left, self.lanes_right = lane_width, lanes_left, lanes_right
         self.left_hand_traffic, self.oncoming = left_hand_traffic, oncoming
         n = int(length / STEP)
         k = np.zeros(n + 400)
+        self.junctions = []  # [(start, end), ...], stretches without any lines
         at = 60  # start on a straight
         while at < n and not straight:
             ramp, hold = rng.integers(25, 50), rng.integers(20, 110)
@@ -47,6 +49,9 @@ class Road:
             end = min(at + len(bend), len(k))
             k[at:end] = bend[: end - at]
             at = end + rng.integers(10, 90)
+            if junctions:
+                self.junctions.append((float(at), float(at + rng.integers(16, 27))))
+                at = int(self.junctions[-1][1]) + rng.integers(10, 60)
         self.curvature = k
         self.heading = np.cumsum(k) * STEP
         self.x = np.cumsum(np.cos(self.heading)) * STEP
@@ -114,12 +119,15 @@ class Weather:
 
 
 class World:
-    def __init__(self, road, weather=None, car=None, traffic=(), speed=12.0, seed=0):
+    def __init__(self, road, weather=None, car=None, traffic=(), speed=12.0, seed=0, shaky=False):
         self.road, self.weather, self.car = road, weather or Weather(), car or Car()
         self.traffic, self.seed, self.t = list(traffic), seed, 0.0
         self.x, self.y, self.yaw = (float(a) for a in road.at(20.0))
         self.s, self.d = 20.0, 0.0
         self.speed, self.accel, self.steer, self.yaw_rate = speed, 0.0, 0.0, 0.0
+        self.shaky, self.nod, self.nod_rate = shaky, 0.0, 0.0  # radians, positive = nose down
+        self.bumps = np.random.default_rng(5000 + seed)
+        self.dive = np.radians(self.bumps.uniform(0.15, 0.35))  # every car dips a little differently
 
     @property
     def heading_error(self):
@@ -144,10 +152,22 @@ class World:
             self.yaw += self.yaw_rate * h
             self.x += self.speed * np.cos(self.yaw) * h
             self.y += self.speed * np.sin(self.yaw) * h
+        if self.shaky:
+            self._bounce(dt)
         self.t += dt
         for v in self.traffic:
             v.move(self.t, dt)
         self.s, self.d = self.road.locate(self.x, self.y, self.s)
+
+    def _bounce(self, dt):
+        """The car nods on its springs: from bumps all the time, and nose down
+        when it brakes. Both sizes were measured on a real drive, which nodded by
+        0.08 degrees and dipped by about 0.27 degrees for every m/s^2 of braking."""
+        w, damping = 2 * np.pi * 1.3, 0.3
+        rest = -self.dive * self.accel
+        bump = np.radians(BUMP) * min(1.0, self.speed / 10) * self.bumps.normal()
+        self.nod_rate += (w**2 * (rest - self.nod) - 2 * damping * w * self.nod_rate) * dt + bump
+        self.nod += self.nod_rate * dt
 
     def lead_gap(self):
         """True distance from our front bumper to the car in front, or None."""

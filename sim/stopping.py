@@ -9,6 +9,7 @@ six different roads.
 import argparse
 import os
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 
 import cv2
 
@@ -16,20 +17,23 @@ from pilot.config import Camera, Config
 from pilot.driver import Driver
 from pilot.segment import Segmenter
 from sim.drive import DT
+from sim.flaws import Unsteady
 from sim.render import Renderer
 from sim.world import Road, Vehicle, World
 
 
-def approach(case, kmh, seed, eyes, cheat=False):
+def approach(case, kmh, seed, eyes, cheat=False, clean=False):
     """Returns (speed at impact in km/h, metres left when it stopped)."""
     speed = kmh / 3.6
     if case == "braking car":  # it starts at the gap the pilot likes to keep, and brakes after 8 s
         other = Vehicle(35 + 1.6 * speed, 0.0, speed, "car", (60, 60, 190), plan=[(0, speed), (8, 0.0)], brakes=8.0)
     else:
         other = Vehicle(210, 0.0, 0.0, case.split()[1], (60, 60, 190))
-    world = World(Road(seed, straight=True), traffic=[other], speed=speed)
+    world = World(Road(seed, straight=True), traffic=[other], speed=speed, seed=seed, shaky=not clean)
     cfg = Config(camera=Camera(pitch=0.03).resized(640, 480), set_speed=speed)
-    eye, driver = Renderer(cfg.camera, seed), Driver(cfg, eyes)
+    if clean:  # this camera never dips, so there is nothing to correct
+        cfg = replace(cfg, car=replace(cfg.car, dive=0.0))
+    eye, driver = Renderer(cfg.camera, seed), Driver(cfg, eyes if clean else Unsteady(eyes, seed, DT))
     while world.speed > 0.3:
         frame, truth = eye.render(world, DT)
         if cheat:

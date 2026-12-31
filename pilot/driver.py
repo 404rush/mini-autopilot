@@ -7,7 +7,7 @@ The simulator and recorded video both go through this class, and only the
 config differs. It expects the sizes of a real car. For a model car, multiply
 every length and speed by the model's scale (see stage 7 in ROADMAP.md).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
@@ -37,11 +37,20 @@ class Driver:
         self.leads = LeadTracker(self.cam, cfg.car.nose)
         self.curvature, self.lane = 0.0, None
         self.blurry = self.outside = 0.0  # seconds that something has been wrong
+        self.last_speed, self.gaining = None, 0.0  # gaining: our own acceleration, m/s^2
 
     def step(self, frame, speed, yaw_rate=None, dt=0.05):
         """frame: RGB picture. speed: m/s. yaw_rate: rad/s if the car reports it."""
         cfg = self.cfg
         mask = self.see(frame)
+
+        # Braking tips the nose down, and the camera with it. Without correction
+        # the car ahead would seem to move away just when we brake for it.
+        if self.last_speed is not None:
+            self.gaining += ((speed - self.last_speed) / dt - self.gaining) * min(1.0, dt / 0.2)
+        self.last_speed = speed
+        dip = -cfg.car.dive * float(np.clip(self.gaining, -9, 4))
+        self.lanes.cam = self.leads.cam = replace(self.cam, pitch=self.cam.pitch + dip)
         self.lanes.predict(speed * dt, None if yaw_rate is None else yaw_rate * dt)
         look = float(np.clip(speed * cfg.preview_time, 7.0, 32.0))
         lane = self.lanes.update(mask, look)

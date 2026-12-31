@@ -135,6 +135,7 @@ class Renderer:
         img[top:], mask[top:] = ground, ground_mask
         self.img, self.mask = img, mask
         self._things(world)
+        self._nod(world.nod)
         self._hood()
         self._lens(world, dt)
         return self.img, self.mask
@@ -178,7 +179,13 @@ class Renderer:
 
         foot_d, foot_s = self.foot_d / np.maximum(cos, 0.3), self.foot_s
         edge = lambda dist: np.clip(dist / foot_d + 0.5, 0, 1)  # soft edge, one pixel wide
+        edge_s = lambda dist: np.clip(dist / foot_s + 0.5, 0, 1)
         on_road = edge(road.left_edge + road.shoulder - d) * edge(d - road.right_edge + road.shoulder)
+        crossing = np.zeros_like(on_road)
+        for a, b in road.junctions:  # the side road, which runs off to both sides
+            if a < s0 + VIEW and b > s0:
+                crossing = np.maximum(crossing, edge_s(s - a) * edge_s(b - s))
+        on_road = np.maximum(on_road, crossing)
         on_road[beyond] = 0
         wheel = np.exp(-(((np.abs(np.mod(d + road.lane_width / 2, road.lane_width) - road.lane_width / 2) - 0.8) / 0.28) ** 2))
         tar = self.tone * (98 + 9 * patch + 11 * grain - 7 * wheel) * (1 - 0.30 * wx.rain)
@@ -194,10 +201,15 @@ class Renderer:
             pick = lambda a: a.reshape(-1)[at]
             cover = np.minimum(pick(across), 1) * np.minimum(1, ln.width / pick(foot_d)) * paint_coverage(pick(s), pick(foot_s), ln.on, ln.off)
             worn = wx.paint * 1.5 - 0.5 + 0.45 * pick(patch) + 0.35 * pick(grain) if wx.paint < 1 else 0.95 + 0.12 * pick(grain)
-            cover = cover * np.clip(worn, 0, 1)
+            cover = cover * np.clip(worn, 0, 1) * (1 - pick(crossing))
             paint = np.float32([90, 190, 225]) if ln.yellow else np.float32([222, 226, 228])
             flat_colour[at] += (paint - flat_colour[at]) * (0.92 * cover)[:, None]
             flat_label[at[(cover > 0.22) & (pick(on_road) > 0.5)]] = LANE
+
+        for a, _ in road.junctions:  # a stop line across our lane. comma10k counts it as road
+            if s0 < a < s0 + VIEW:
+                bar = edge_s(0.2 - np.abs(s - a + 1.5)) * np.minimum(1, 0.4 / foot_s) * edge(road.lane_width / 2 - 0.2 - np.abs(d))
+                colour += (np.float32([222, 226, 228]) - colour) * (0.85 * bar * np.clip(wx.paint * 1.3, 0, 1))[..., None]
 
         light = self._light_at(X, Y, s)
         colour *= light[..., None] if light.ndim == 2 else light
@@ -259,6 +271,8 @@ class Renderer:
         jobs = []
         for s, side, off, kind, size in self.props:
             if here + 4 < s < here + VIEW - 25:
+                if any(a - 3 < s < b + 3 for a, b in road.junctions):
+                    continue
                 d = (road.left_edge + road.shoulder + off) if side > 0 else (road.right_edge - road.shoulder - off - (0 if road.oncoming else 2.5))
                 jobs.append((s, self._prop, (s, d, kind, size)))
         if not road.oncoming:  # a divided road has a striped kerb in the middle
@@ -418,6 +432,18 @@ class Renderer:
         view[:] = np.clip(view + g * np.float32(colour), 0, 255).astype(np.uint8)
 
     # ----------------------------------------------------------- the camera
+
+    def _nod(self, angle):
+        """Tip the camera forward by a small angle. The bonnet tips with it, so
+        it is drawn afterwards."""
+        if abs(angle) < 1e-5:
+            return
+        cam, c, s = self.cam, np.cos(angle), np.sin(angle)
+        K = np.array([[cam.focal, 0, cam.width / 2], [0, cam.focal, cam.height / 2], [0, 0, 1]])
+        H = K @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]]) @ np.linalg.inv(K)
+        size = (cam.width, cam.height)
+        self.img = cv2.warpPerspective(self.img, H, size, borderMode=cv2.BORDER_REPLICATE)
+        self.mask = cv2.warpPerspective(self.mask, H, size, flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
 
     def _hood(self):
         """Our own bonnet along the bottom edge. The network must learn that it
