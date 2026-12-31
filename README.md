@@ -123,7 +123,7 @@ It also brakes more nervously than the human. It asked for more than 2 m/s² in 
 - Reflections in the windscreen sometimes turn into cars that aren't there.
 - It has barely been tested on Indian roads. On six photos of Indian highways, most of them from one drive and judged by eye, it found the lane lines every time. But it only found parts of two parked buses, and it saw a motorbike without its rider.
 
-[ROADMAP.md](ROADMAP.md) has the order in which these get tackled.
+[ROADMAP.md](ROADMAP.md) has the order in which these get tackled. [CHANGELOG.md](CHANGELOG.md) has what changed so far, with the results before and after.
 
 ## Train the network
 
@@ -157,6 +157,6 @@ python -m pilot.video drive.mp4 --field-of-view 65 --mount-height 1.3 --speed sp
 
 ## Data and licences
 
-The code is MIT licensed. The network was trained on [comma10k](https://github.com/commaai/comma10k), photos from the cars of comma.ai users, and the drive with radar is from [comma2k19](https://github.com/commaai/comma2k19). Both are published by comma.ai under the MIT licence. The five unseen drives are from comma.ai's [calibration challenge](https://github.com/commaai/calib_challenge), which has no licence, so they are downloaded and not included. The encoder started from the MobileNetV3 weights in [timm](https://github.com/huggingface/pytorch-image-models) (Apache 2.0). The caps on sideways acceleration and jerk are the ones in [openpilot](https://github.com/commaai/openpilot). The following distance is the Intelligent Driver Model by Treiber, Hennecke and Helbing (2000).
+The code is MIT licensed © Arush Giri. The network was trained on [comma10k](https://github.com/commaai/comma10k), photos from the cars of comma.ai users, and the drive with radar is from [comma2k19](https://github.com/commaai/comma2k19). Both are published by comma.ai under the MIT licence. The five unseen drives are from comma.ai's [calibration challenge](https://github.com/commaai/calib_challenge), which has no licence, so they are downloaded and not included. The encoder started from the MobileNetV3 weights in [timm](https://github.com/huggingface/pytorch-image-models) (Apache 2.0). The caps on sideways acceleration and jerk are the ones in [openpilot](https://github.com/commaai/openpilot). The following distance is the Intelligent Driver Model by Treiber, Hennecke and Helbing (2000).
 
 ﹏𓊝﹏
