@@ -1,4 +1,6 @@
 """Draws the pilot's thinking on top of the picture: lane, path, gap, steering."""
+from dataclasses import replace
+
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -23,13 +25,16 @@ class Dashboard:
         self.side = self.W - self.view_w
         self.cam = cfg.camera.resized(self.view_w, self.H)
         self.cfg, self.title = cfg, title
-        self.map = BirdsEye(self.cam, (2.0, 46.0), 7.0, (self.side, 400))
+        self.level = self.cam
         self.font = {s: ImageFont.load_default(size=s) for s in (15, 17, 22, 46)}
         self.trail = []
 
     def draw(self, frame, cmd, speed, human=None, note=""):
         """frame: BGR picture. human: the real driver's steering wheel angle in
         degrees, if known."""
+        # Draw with the tilt the pilot works with, or everything floats on hills.
+        self.cam = replace(self.level, pitch=self.level.pitch + cmd.tilt)
+        self.map = BirdsEye(self.cam, (2.0, 46.0), 7.0, (self.side, 400))
         cam, lane = self.cam, cmd.lane
         big = fit(frame, (cam.width, cam.height))
         out = np.full((self.H, self.W, 3), INK, np.uint8)
@@ -98,6 +103,7 @@ class Dashboard:
             _, row = m.to_map(metres, 0)
             cv2.line(top, (0, int(row)), (w, int(row)), (70, 66, 62), 1)
         small = self.cfg.camera.resized(cmd.mask.shape[1], cmd.mask.shape[0])
+        small = replace(small, pitch=small.pitch + cmd.tilt)
         PX, PY, _ = paint_points(cmd.mask, small)
         for c, r in zip(*m.to_map(PX, PY)):
             cv2.circle(top, (int(c), int(r)), 2, (90, 90, 255), -1, cv2.LINE_AA)

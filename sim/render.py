@@ -135,7 +135,7 @@ class Renderer:
         img[top:], mask[top:] = ground, ground_mask
         self.img, self.mask = img, mask
         self._things(world)
-        self._nod(world.nod)
+        self._tip(world.tip)
         self._hood()
         self._lens(world, dt)
         return self.img, self.mask
@@ -433,8 +433,9 @@ class Renderer:
 
     # ----------------------------------------------------------- the camera
 
-    def _nod(self, angle):
-        """Tip the camera forward by a small angle. The bonnet tips with it, so
+    def _tip(self, angle):
+        """Tip the camera forward by a small angle, because the car nods or the
+        road climbs. The bonnet tips with it, so
         it is drawn afterwards."""
         if abs(angle) < 1e-5:
             return

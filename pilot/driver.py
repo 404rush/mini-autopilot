@@ -27,6 +27,7 @@ class Command:
     wanted_speed: float
     takeover: bool  # "please drive": the lane is too vague, or we are leaving it
     mask: np.ndarray
+    tilt: float = 0.0  # how much further down the camera points than calibrated, from braking and hills
 
 
 class Driver:
@@ -50,10 +51,11 @@ class Driver:
             self.gaining += ((speed - self.last_speed) / dt - self.gaining) * min(1.0, dt / 0.2)
         self.last_speed = speed
         dip = -cfg.car.dive * float(np.clip(self.gaining, -9, 4))
-        self.lanes.cam = self.leads.cam = replace(self.cam, pitch=self.cam.pitch + dip)
+        self.lanes.cam = replace(self.cam, pitch=self.cam.pitch + dip)
         self.lanes.predict(speed * dt, None if yaw_rate is None else yaw_rate * dt)
         look = float(np.clip(speed * cfg.preview_time, 7.0, 32.0))
         lane = self.lanes.update(mask, look)
+        self.leads.cam = replace(self.lanes.cam, pitch=self.lanes.cam.pitch + lane.tilt)  # hills
         lead = self.leads.update(mask, lane, speed, dt)
 
         # Ask for a human when the lane has been too vague for too long, or when
@@ -78,6 +80,7 @@ class Driver:
             steer=control.wheel_angle(self.curvature, speed, cfg.car),
             accel=control.acceleration(speed, wanted, lead, cfg),
             curvature=self.curvature, lane=lane, lead=lead, wanted_speed=wanted, takeover=takeover, mask=mask,
+            tilt=dip + lane.tilt,
         )
 
 

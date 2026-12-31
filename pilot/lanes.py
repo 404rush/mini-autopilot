@@ -1,13 +1,19 @@
 """From a mask to "the lane bends left, and we sit 20 cm right of its middle".
 
-The lane is described by four numbers, measured in the car's own axes:
+The lane is described by five numbers, measured in the car's own axes:
 
     c      metres from the car to the middle of the lane (left is positive)
     slope  heading of the lane relative to the car, radians
     curve  how hard it bends, 1 / radius
     width  metres between the two lines
+    tilt   how much further down the camera points than calibrated, radians
 
 so the middle of the lane is  y(X) = c + slope * X + curve * X^2 / 2.
+
+The tilt is there because roads are not flat. Where the road starts to climb or
+fall ahead of the car, every distance comes out wrong, and so the lane seems to
+get wider or narrower further ahead. Real lanes seldom do that, so the change in
+width gives the hill away.
 
 A Kalman filter carries these from frame to frame. Between frames it moves the
 old lane by however far the car drove. Then it corrects that guess with the
@@ -15,13 +21,14 @@ paint it can see. When paint disappears for a moment (a gap between dashes, a
 wiper, a truck) the guess carries on by itself and its uncertainty grows. That
 uncertainty is what tells the rest of the program when to stop trusting it.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from pilot.config import LANE, MOVABLE, MY_CAR, ROAD
 from pilot.ground import ground_to_pixel, pixel_to_ground
 
+NARROW, WIDE = 2.6, 4.3  # metres; lanes outside this are taken for a mistake
 FAR = 45.0  # metres; past this a pixel covers too much road to be useful
 
 
@@ -36,6 +43,7 @@ class Lane:
     left: bool  # is the line on this side visible right now?
     right: bool
     by_edge: bool = False  # no paint, so following the edge of the road
+    tilt: float = 0.0  # extra camera pitch that a hill or a bump amounts to, radians
 
     def y(self, X, offset=0.0):
         X = np.asarray(X, float)
@@ -89,25 +97,32 @@ def road_edges(mask, cam, lane_y):
 class LaneTracker:
     """Follows one lane from frame to frame.
 
-    Every piece of evidence becomes an equation about the four numbers
-    x = (c, slope, curve, width), written as one row of H with  H @ x = value:
+    Every piece of evidence becomes an equation about the five numbers
+    x = (c, slope, curve, width, tilt), written as one row of H with  H @ x = value:
 
         paint on the left line    c + slope X + curve X^2/2 + width/2 = Y
         paint on the right line   the same with - width/2
         edge of the road          only its direction and bend count, because
                                   nobody knows how far it is from the lane
 
+    A tilt of t moves a point that seems to be at (X, Y) sideways by
+    t Y X / camera height, which adds a fifth column to every row. All points
+    are measured with the tilt known so far (self.view), so this only has to
+    be right for the small change since the last frame.
+
     _fit() then finds the x that agrees best with all rows and with what was
     predicted from the last frame.
     """
 
-    #                 c     slope   curve    width
-    START = np.array([0.35, 0.040, 0.003, 0.25])  # how unsure we are right after finding a lane
-    DRIFT = np.array([0.030, 0.006, 0.0007, 0.008])  # how fast that grows, per square root of a metre
+    #                 c     slope   curve    width  tilt
+    START = np.array([0.35, 0.040, 0.003, 0.25, 0.007])  # how unsure we are right after finding a lane
+    DRIFT = np.array([0.030, 0.006, 0.0007, 0.008, 0.0015])  # how fast that grows, per square root of a metre
     BENDS_FADE = 80.0  # metres; without evidence, assume a bend straightens out
+    HILLS_FADE = 60.0  # metres; without evidence, assume the road is flat again
     AIM = np.radians(0.25)  # how well the camera's direction is known at best (see tilt_test.py)
 
     def __init__(self, cam, lane_width=3.5, edge_margin=0.35, keep_left=True):
+        self.view, self.both_edges = cam, False
         self.cam, self.first_width, self.edge_margin = cam, lane_width, edge_margin
         self.home = 1 if keep_left else -1  # which edge to follow on an unmarked road
         # The lanes that _search tries: every mix of offset, slope and width.
@@ -117,7 +132,7 @@ class LaneTracker:
         self.reset()
 
     def reset(self):
-        self.x = np.array([0.0, 0.0, 0.0, self.first_width])
+        self.x = np.array([0.0, 0.0, 0.0, self.first_width, 0.0])
         self.P = np.diag((self.START * 4) ** 2)
         self.found = False
         self.on_edge = False  # following the edge of the road, not paint
@@ -134,7 +149,8 @@ class LaneTracker:
         """Slide the lane by the metres driven. `turned` is how far the car
         rotated (radians), or None when nobody measured it."""
         s, fade = distance, np.exp(-distance / self.BENDS_FADE)
-        F = np.array([[1, s, s * s / 2, 0], [0, 1, s, 0], [0, 0, fade, 0], [0, 0, 0, 1.0]])
+        F = np.eye(5)
+        F[0, 1:3], F[1, 2], F[2, 2], F[4, 4] = (s, s * s / 2), s, fade, np.exp(-s / self.HILLS_FADE)
         self.x = F @ self.x
         drift = self.DRIFT.copy()
         if turned is None:
@@ -179,28 +195,28 @@ class LaneTracker:
         now = self._support(self.x[None, [0, 1, 3]], X, Y, weight)[0] if self.found and not self.on_edge else 0.0
         self.votes = self.votes + 1 if good and score.max() > 1.4 * now + 60 * self.found else 0
         if self.votes >= (8 if self.on_edge else 4 if self.found else 1):
-            self.x = np.array([c, slope, self.x[2], width])
+            self.x = np.array([c, slope, self.x[2], width, self.x[4]])
             self.P = np.diag(self.START**2)
             self.found, self.on_edge, self.votes = True, False, 0
 
     def _search_edge(self, mask):
         """No paint anywhere. Follow the edge of the road on our own side, the
         way people do on an unmarked street."""
-        X, Y = road_edges(mask, self.cam, lambda X: np.zeros_like(X))[0 if self.home > 0 else 1]
+        X, Y = road_edges(mask, self.view, lambda X: np.zeros_like(X))[0 if self.home > 0 else 1]
         if len(X) < 15 or np.ptp(X) < 6:
             return
         slope, start = np.polyfit(X, Y, 1, w=1 / (0.2 + 0.03 * X))
         c = start - self.home * (self.edge_margin + self.first_width / 2)
         if abs(c) < 1.2 and abs(slope) < 0.2:
-            self.x = np.array([c, slope, 0.0, self.first_width])
+            self.x = np.array([c, slope, 0.0, self.first_width, self.x[4]])
             self.P = np.diag((self.START * 1.5) ** 2)
             self.found, self.on_edge = True, True
 
     # ---------------------------------------------- evidence, as rows of H
 
-    @staticmethod
-    def _rows(X, side):
-        return np.stack([np.ones_like(X), X, X * X / 2, side / 2 * np.ones_like(X)], 1)
+    def _rows(self, X, side, Y=0.0):
+        across = Y * (X - self.view.forward) / self.view.mount_height * np.ones_like(X)
+        return np.stack([np.ones_like(X), X, X * X / 2, side / 2 * np.ones_like(X), across], 1)
 
     def _paint_rows(self, X, Y, weight):
         """Give each bit of paint to the line it is closest to, if it is close
@@ -217,33 +233,37 @@ class LaneTracker:
             if mine.any() and np.ptp(X[mine]) < 1.0:
                 keep &= ~mine  # scraps of a stop line are too short to be a lane line
             seen.append(bool(weight[keep & (side == s)].sum() > 40))
-        return self._rows(X[keep], side[keep]), Y[keep], weight[keep], seen
+        return self._rows(X[keep], side[keep], Y[keep]), Y[keep], weight[keep], seen
 
     def _edge_rows(self, mask):
         """The edges of the road. Without paint they stand in for the lines.
-        With paint they only say which way the road goes."""
-        rows, values, weights = [np.zeros((0, 4))], [np.zeros(0)], [np.zeros(0)]
-        for side, (X, Y) in zip((1.0, -1.0), road_edges(mask, self.cam, self.middle)):
-            if len(X) < 10 or np.ptp(X) < 8:
-                continue
+        With paint they only say which way the road goes, and if it is hilly."""
+        rows, values, weights = [np.zeros((0, 5))], [np.zeros(0)], [np.zeros(0)]
+        edges = [(side, X, Y) for side, (X, Y) in zip((1.0, -1.0), road_edges(mask, self.view, self.middle)) if len(X) >= 10 and np.ptp(X) >= 8]
+        for side, X, Y in edges:
             trust = min(1.0, 12 / len(X)) / 0.35**2  # an edge is worth 12 loose measurements, however long
-            if self.on_edge:
-                near = np.abs(Y - side * self.edge_margin - self.middle(X) - side * self.x[3] / 2) < 0.9
-                rows.append(self._rows(X[near], side))
-                values.append(Y[near] - side * self.edge_margin)
-                weights.append(np.full(int(near.sum()), 2 * trust))
+            stands_in = np.abs(Y - side * self.edge_margin - self.middle(X) - side * self.x[3] / 2) < 0.9
+            if self.on_edge and stands_in.sum() >= 6:
+                H = self._rows(X[stands_in], side, Y[stands_in])
+                rows.append(H)
+                values.append(Y[stands_in] - side * self.edge_margin)
+                weights.append(np.full(len(H), 2 * trust))
             else:
-                H = self._rows(X, 0.0)
+                H = self._rows(X, 0.0, Y)
                 gap = Y - self.middle(X)
                 near = np.abs(gap - np.median(gap)) < 0.6  # driveways and parked cars stick out
                 if near.sum() < 10 or np.ptp(X[near]) < 8:
                     continue
                 # Taking the average away removes the unknown distance between
-                # lane and edge. What is left is direction and bend.
+                # lane and edge. What is left is direction, bend and hill.
                 rows.append(H[near] - H[near].mean(0))
                 values.append(Y[near] - Y[near].mean())
                 weights.append(np.full(int(near.sum()), trust))
-        return np.concatenate(rows), np.concatenate(values), np.concatenate(weights)
+        H = np.concatenate(rows)
+        self.both_edges = len(edges) == 2
+        if not self.both_edges:
+            H[:, 4] = 0  # one edge can't tell a hill from a change of direction
+        return H, np.concatenate(values), np.concatenate(weights)
 
     def _fit(self, H, values, weight):
         """Blend the prediction with the evidence, ignoring what doesn't fit."""
@@ -258,7 +278,7 @@ class LaneTracker:
     def _share_on_road(self, mask):
         """How much of the lane ahead lies on something one can drive on."""
         X = np.arange(6.0, 28.0)
-        u, v = ground_to_pixel(self.cam, X, self.middle(X))
+        u, v = ground_to_pixel(self.view, X, self.middle(X))
         h, w = mask.shape
         ok = (u >= 0) & (u < w) & (v >= 0) & (v < h)
         under = mask[v[ok].astype(int), u[ok].astype(int)]
@@ -268,7 +288,9 @@ class LaneTracker:
     # --------------------------------------------------------- one new frame
 
     def update(self, mask, look=15.0):
-        X, Y, weight = paint_points(mask, self.cam)
+        known = self.x[4]
+        self.view = replace(self.cam, pitch=self.cam.pitch + known)
+        X, Y, weight = paint_points(mask, self.view)
         self._search(X, Y, weight)
         if not self.found:
             self._search_edge(mask)
@@ -279,6 +301,8 @@ class LaneTracker:
             if not self.on_edge:
                 *paint, seen = self._paint_rows(X, Y, weight)
                 evidence.append(paint)
+                if not any(seen) and self.bare < 20:
+                    evidence.pop(0)  # at a junction the edges bend into the side road
                 # A short gap is a junction, so carry on from memory. After 30 m
                 # the paint has simply run out. Then follow the edges of the
                 # road until _search finds proper lines again.
@@ -286,9 +310,19 @@ class LaneTracker:
                 self.on_edge = self.bare > 30
             H, values, weights = (np.concatenate(part) for part in zip(*evidence))
             if len(values) >= 6:
-                self._fit(H, values, weights)
-        self.x[3] = np.clip(self.x[3], 2.6, 4.3)
+                # One line alone can't tell a hill from a change of direction, and
+                # neither can a lane that is wider or narrower than we allow.
+                at_limit = not NARROW < self.x[3] < WIDE
+                if at_limit or not (all(seen) or self.both_edges):
+                    H[:, 4] = 0
+                self._fit(H, values + H[:, 4] * known, weights)
+        if not NARROW < self.x[3] < WIDE:
+            # An oddly wide or narrow lane, not a hill. Forget what this frame
+            # said about the tilt, and that the two seemed to be connected.
+            self.x[3], self.x[4] = np.clip(self.x[3], NARROW, WIDE), known
+            self.P[3, [0, 1, 2, 4]] = self.P[[0, 1, 2, 4], 3] = 0
         self.x[2] = np.clip(self.x[2], -0.04, 0.04)
+        self.x[4] = np.clip(self.x[4], -0.018, 0.018)
 
         # A lane that runs into a field is wrong, however sure the filter is.
         # Drop it and start again from the edge of the road.
@@ -306,4 +340,4 @@ class LaneTracker:
         spread = float(np.sqrt(h @ self.P @ h + (self.AIM * look) ** 2)) if self.found else 9.9
         if spread > 2.5:
             self.reset()
-        return Lane(*map(float, self.x), spread=spread, look=look, left=seen[0], right=seen[1], by_edge=self.on_edge)
+        return Lane(*map(float, self.x[:4]), tilt=float(self.x[4]), spread=spread, look=look, left=seen[0], right=seen[1], by_edge=self.on_edge)

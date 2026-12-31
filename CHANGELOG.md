@@ -2,26 +2,51 @@
 
 Every version, what changed in it, and what that did to the results. Newest first. Changes that made something worse are listed too, and so are ideas that were tried and dropped.
 
-## Unreleased
+## 0.2.0, 31 December 2026
 
 ### Added
-- A larger network (EfficientNet-B3, 512x384 pictures), trained for 20 epochs on a Colab GPU in two sessions. It is not in the repository yet, and the pilot has not driven with it.
-- This changelog.
+- Results for the larger network, `weights/road-seg-b3.onnx` (EfficientNet-B3, 512x384 pictures), trained for 20 epochs on a Colab GPU in two sessions. Every command takes it with `--model`. The small one stays the default because it is five times as fast.
+- The pilot notices hills. A lane keeps its width, so if it seems to get wider or narrower further ahead, the road must start to climb or fall there (`tilt` in `pilot/lanes.py`).
+- Simulated hills. They tip the picture as much as on the real drive, but the ground itself stays flat.
+- Four more tests, 51 in total.
+
+### Changed
+- The unsteady readings in `sim/flaws.py` are smaller. Most of what 0.1.0 took for wandering masks was hills.
+- With no lines in sight, the edges of the road are ignored for 20 m. At a junction they bend into the side road and pulled the car along.
 
 ### Results
 
 IoU on the 977 held-out comma10k photos. The same photos were used to pick the best epoch.
 
-| | Starter network | New network |
+| | Small network | Large network |
 | --- | --- | --- |
 | Lane paint | 0.543 | 0.635 |
 | Vehicles, people, animals | 0.757 | 0.860 |
 | The same, dark photos only | 0.653 | 0.794 |
-| Road | 0.881 | 0.925 |
 | Mean of all 5 classes | 0.821 | 0.876 |
-| Time per picture, two CPU cores | 22 ms | about 119 ms |
+| Time per picture, two CPU cores | 23 ms | about 120 ms |
 
-This passes both checks of stage 2 in the roadmap.
+Driving:
+
+| | 0.1.0, small | 0.2.0, small | 0.2.0, large |
+| --- | --- | --- | --- |
+| Real drive, distance to the car ahead at 30 to 40 m | 14% off | 5% off | 4% off |
+| Real drive, wheel away from the human's | 1.5° | 1.4° | 1.4° |
+| Real drive, braking harder than 2 m/s² | 17% of the pictures | 8% | 10% |
+| Real drive, hardest braking (the human: 2.2) | 5.0 m/s² | 3.0 m/s² | 5.0 m/s² |
+| Lane kept in the simulator | not run with hills | 38 of 40 | 12 of 12 |
+| Stops in time, 50 to 90 km/h | not run with hills | 62 of 90 | 76 of 90 |
+
+The large network drove four of the ten scenes: `day`, `traffic`, `worn-paint` and `junctions`. The two failures of the small one were on worn paint, where version 0.1.0 also left its lane on one of the same ten roads.
+
+### Learned
+- The large network alone did not improve distances or braking on the real drive. Its masks were right, and the flat road in the code was wrong.
+
+## 0.1.1 and 0.1.2, 31 December 2026
+
+### Added
+- The larger network, trained on Colab: `weights/road-seg-b3.onnx`. The pilot had not driven with it yet.
+- This changelog.
 
 ## 0.1.0, 31 December 2026
 
@@ -63,6 +88,8 @@ First version, uploaded in parts.
 
 ## Known problems
 
-- It misses about half the people on foot (starter network).
+- A lane that really gets wider or narrower is taken for a hill, and distances go wrong for a few seconds.
+- In a curve where the paint is gone for several seconds, it drifts, and may ask for help too late. All versions do this.
+- Both networks miss about half the people on foot.
 - It brakes for no reason now and then on the real drive.
 - It has never been scored on Indian roads.

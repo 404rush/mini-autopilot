@@ -5,7 +5,7 @@ The code already covers the whole loop once, in its simplest form: see, measure,
 | Stage | What gets built | The check |
 | --- | --- | --- |
 | 1. Rebuild the core by hand | `pixel_to_ground`, `steering_curvature` and `acceleration`, each written again from an empty function | `python -m pytest` is green again |
-| 2. Better eyes | A larger network, trained on a GPU with `notebooks/train_on_colab.ipynb` | `python -m train.evaluate` shows lane paint above 0.54, and vehicles in dark photos above 0.65 |
+| 2. Better eyes | A larger network, trained on a GPU with `notebooks/train_on_colab.ipynb` | `python -m train.evaluate` shows lane paint above 0.54, and vehicles in dark photos above 0.65. Done in 0.2.0: 0.63 and 0.79 |
 | 3. Indian roads | Two filmed drives, about 30 corrected frames, more once those work | A better score than the starter weights on the drive that was kept out of training |
 | 4. Metres that can be trusted | One camera calibrated with a tape measure | `python -m pilot.measure` is within 10% for objects at 10, 20 and 30 m |
 | 5. A harder world | `Driver` connected to MetaDrive, with junctions and traffic that reacts | The same scorecard over 10 km |
@@ -15,6 +15,8 @@ The code already covers the whole loop once, in its simplest form: see, measure,
 ## Notes
 
 **Stage 1.** One function at a time: empty it, watch the tests fail, write it again. `tests/test_ground.py` has one case worked out by hand.
+
+**Stage 2.** Finished. `weights/road-seg-b3.onnx` is the result.
 
 **Stage 3.** Filming needs a phone in a rigid mount behind the windscreen, held sideways, with video stabilisation switched off, because stabilisation shifts the picture around and ruins the calibration. A GPS logger app records the speed. Everything is started before the drive and left alone during it. The passenger seat of somebody else's car works just as well. Then:
 
@@ -30,7 +32,7 @@ python -m train.evaluate --data data/mine                                 # star
 python -m train.evaluate --data data/mine --model runs/own/road-seg.onnx  # after the new frames
 ```
 
-The training step takes about ten minutes on two CPU cores. A mask is easiest to correct as a half transparent layer above its photo from `data/mine/img`. Before saving, the photo has to go and the mask has to be solid again. The held-out frames need the most care. Their masks were drafted by the starter network, so every mistake that is left in them counts in its favour. Lane paint in those is best drawn again from nothing.
+This improves the small network, and the training step takes about ten minutes on two CPU cores. The large network needs a GPU, its own checkpoint (`best.pt` from the Colab run) and `--encoder efficientnet_b3 --size 512 384`. A mask is easiest to correct as a half transparent layer above its photo from `data/mine/img`. Before saving, the photo has to go and the mask has to be solid again. The held-out frames need the most care. Their masks were drafted by the starter network, so every mistake that is left in them counts in its favour. Lane paint in those is best drawn again from nothing.
 
 Without a camera car, the [India Driving Dataset](https://idd.insaan.iiit.ac.in/) is a start. It is full of scooters and people on foot, and people are what the starter network misses most. It needs a free account and is offered for research, so its terms matter before any weights are released. It also has a trap: there is no class for lane paint, which is labelled as road. Mapped straight across, it would teach the network to stop seeing lane lines. Its road pixels should be set to 255 (ignore) wherever the current network sees paint.
 

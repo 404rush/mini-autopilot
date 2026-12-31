@@ -5,8 +5,9 @@ import pytest
 
 from pilot import control
 from pilot.calibrate import calibrate
-from pilot.config import UNDRIVABLE, Camera, Config, fit
+from pilot.config import LANE, ROAD, UNDRIVABLE, Camera, Config, fit
 from pilot.driver import Driver
+from pilot.ground import ground_to_pixel
 from pilot.lanes import Lane, LaneTracker
 from pilot.lead import Lead
 from sim.drive import SCENES, PerfectEyes, build, run
@@ -104,6 +105,45 @@ def test_stays_in_lane(name):
 def test_stops_in_time(case):
     hit, left = approach(case, 50, 3, PerfectEyes(), cheat=True)
     assert not hit and 1 < left < 8
+
+
+@pytest.mark.parametrize("hill", [-0.6, 0.6])
+def test_notices_a_hill(hill):
+    """A tipped picture makes the lane seem to change its width."""
+    cam = Camera(pitch=0.03).resized(640, 480)
+    world = World(Road(5, straight=True), shaky=True)
+    world.road.hills[:] = np.radians(hill)
+    world.x, world.y, world.yaw = (float(a) for a in world.road.at(100.0))
+    world.s = 100.0
+    _, mask = Renderer(cam, 3).render(world)
+    small = cv2.resize(mask, (384, 288), interpolation=cv2.INTER_NEAREST)
+    tracker = LaneTracker(cam.resized(384, 288))
+    for _ in range(10):
+        tracker.predict(0.6, 0.0)
+        found = tracker.update(small)
+    assert abs(np.degrees(found.tilt) - hill) < 0.15
+
+
+def flat_road(lines, left_edge, right_edge):
+    """A mask of a straight, flat road. All positions are metres left of the car."""
+    cam, X = Camera(pitch=0.03).resized(384, 288), np.linspace(4, 60, 150)
+    mask = np.full((288, 384), UNDRIVABLE, np.uint8)
+    strips = [(left_edge, right_edge, ROAD)] + [(d + 0.06, d - 0.06, LANE) for d in lines]
+    for a, b, what in strips:
+        a, b = (np.stack(ground_to_pixel(cam, X, np.full_like(X, side)), 1) for side in (a, b))
+        cv2.fillPoly(mask, [np.int32(np.concatenate([a, b[::-1]]) * 16)], what, cv2.LINE_8, 4)
+    return cam, mask
+
+
+@pytest.mark.parametrize("lines,edges", [((1.75,), (2.35, -12)), ((2.5, -2.5), (3.1, -3.1))])
+def test_no_hill_without_evidence(lines, edges):
+    """A single line, or a very wide lane, says nothing about hills."""
+    cam, mask = flat_road(lines, *edges)
+    tracker = LaneTracker(cam)
+    for _ in range(100):
+        tracker.predict(0.6, 0.0)
+        found = tracker.update(mask)
+    assert abs(np.degrees(found.tilt)) < 0.15
 
 
 def test_brakes_hard_only_for_a_reason():

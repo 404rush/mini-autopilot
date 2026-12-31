@@ -58,6 +58,11 @@ class Road:
         self.y = np.cumsum(np.sin(self.heading)) * STEP
         self.length = n * STEP
 
+        # Hills, as the angle by which they tip the picture. Measured on a real
+        # drive: 0.37 degrees, changing over some 30 m.
+        bumps = np.convolve(rng.normal(size=len(k) + 120), np.exp(-(np.arange(-60, 61) ** 2) / (2 * 15.0**2)), "valid")
+        self.hills = np.radians(0.37) * bumps / bumps.std()
+
         w = lane_width
         self.left_edge, self.right_edge = w * (lanes_left + 0.5), -w * (lanes_right + 0.5)
         self.lines = [Line(self.left_edge - 0.15), Line(self.right_edge + 0.15)]
@@ -132,6 +137,11 @@ class World:
     @property
     def heading_error(self):
         return (self.yaw - float(self.road.at(self.s)[2]) + np.pi) % (2 * np.pi) - np.pi
+
+    @property
+    def tip(self):
+        """How far the picture is tipped right now, radians."""
+        return self.nod + float(self.road.hills[int(self.s / STEP)]) if self.shaky else 0.0
 
     def step(self, steer, accel, dt=0.05):
         """Move everything forward by dt seconds.

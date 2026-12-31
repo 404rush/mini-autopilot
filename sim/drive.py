@@ -6,8 +6,8 @@
     python -m sim.drive --video out.mp4         # save what it saw
     python -m sim.drive --show                  # watch live (needs a screen)
 
-The camera nods and the network's masks are unsteady, both as much as on a real
-drive (see flaws.py). --clean switches that off.
+The camera nods, the road has hills and the network's masks are unsteady, all as
+much as on a real drive (see flaws.py). --clean switches that off.
 
 The loop is closed: the steering that comes out changes where the car is, and
 so changes the next picture. A mask that looks fine on one photo can still put
